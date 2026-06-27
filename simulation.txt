@@ -1,0 +1,238 @@
+// js/simulation.js
+
+// SIMULATION VARIABLES
+let frequency = 50.0;
+let voltage = 1.0;
+let delta = 0.0;
+let omega = 0.0;
+let Pm = 1.0;
+let Pe = 1.0;
+
+const dt = 0.05;
+const H = 5.0; // Inertia constant
+let faultActive = false;
+let breakerOpen = false;
+
+// Sequential Lock Tracker for Module 4 (0: Line Fault, 1: Breaker, 2: Gen Trip)
+let interactiveStage = 0; 
+
+// Real-time scrolling chart pointer tracking handles
+let freqChartInstance, voltChartInstance, rotorChartInstance;
+let dataPointsCounter = 0;
+
+function initCharts() {
+    const chartOptions = {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+            x: { display: false },
+            y: { grid: { color: "#14304d" }, ticks: { color: "#7c96b2", font: { size: 9 } } }
+        },
+        plugins: { legend: { display: false } },
+        elements: { line: { tension: 0.2, borderWidth: 2 }, point: { radius: 0 } }
+    };
+
+    freqChartInstance = new Chart(document.getElementById("freqChart").getContext("2d"), {
+        type: 'line',
+        data: { labels: [], datasets: [{ data: [], borderColor: '#00e5ff', fill: false }] },
+        options: chartOptions
+    });
+
+    voltChartInstance = new Chart(document.getElementById("voltChart").getContext("2d"), {
+        type: 'line',
+        data: { labels: [], datasets: [{ data: [], borderColor: '#00ff88', fill: false }] },
+        options: chartOptions
+    });
+
+    rotorChartInstance = new Chart(document.getElementById("rotorChart").getContext("2d"), {
+        type: 'line',
+        data: { labels: [], datasets: [{ data: [], borderColor: '#ffcc00', fill: false }] },
+        options: chartOptions
+    });
+}
+
+// MAIN EXECUTION LOOP (Runs at 100ms interval blocks)
+setInterval(() => {
+    if (!freqChartInstance) return; // Wait until charts initialize completely
+
+    // Calculate dynamic swing equation variations
+    let acceleration = (Pm - Pe) / (2 * H);
+    omega += acceleration * dt;
+    omega *= 0.95; // System mechanical damping factor
+    delta += omega * dt;
+
+    if (faultActive) {
+        omega += 0.04 * (Math.random() - 0.5);
+    }
+
+    // Process Frequency Profile Variables
+    frequency += (Pm - Pe) * 0.03 + omega * 0.1;
+    frequency += (50.0 - frequency) * 0.02; // Governor restoration effect
+    frequency = Math.max(46.5, Math.min(53.5, frequency));
+
+    // Process Voltage Profile Variables
+    let loadEffect = (Pe - 1.0) * 0.05;
+    voltage -= loadEffect;
+    voltage += (1.0 - voltage) * 0.04; // AVR compensation recovery
+    if (faultActive) voltage -= 0.03;
+    voltage = Math.max(0.5, Math.min(1.2, voltage));
+
+    updateSCADADisplays();
+}, 100);
+
+function updateSCADADisplays() {
+    document.getElementById("m-freq").textContent = frequency.toFixed(2) + " Hz";
+    document.getElementById("m-volt").textContent = voltage.toFixed(2) + " pu";
+
+    const stateEl = document.getElementById("m-state");
+    let systemState = "Stable";
+
+    if (frequency < 49.0 || voltage < 0.85) {
+        systemState = "Critical";
+        stateEl.textContent = "Critical";
+        stateEl.style.color = "#ff3b3b";
+        addAlarm("CRITICAL", "Grid voltage breakdown/underfrequency event!");
+    } else if (frequency < 49.5 || voltage < 0.93) {
+        systemState = "Warning";
+        stateEl.textContent = "Warning";
+        stateEl.style.color = "#ffcc00";
+        addAlarm("WARNING", "Grid boundary variance detected.");
+    } else {
+        stateEl.textContent = "Stable";
+        stateEl.style.color = "#00ff88";
+    }
+
+    updateAnalysisContent(systemState);
+    pushChartTelemetry();
+}
+
+function pushChartTelemetry() {
+    dataPointsCounter++;
+    const label = dataPointsCounter.toString();
+
+    [freqChartInstance, voltChartInstance, rotorChartInstance].forEach((chart, index) => {
+        let val = index === 0 ? frequency : (index === 1 ? voltage : delta * 50);
+        chart.data.labels.push(label);
+        chart.data.datasets[0].data.push(val);
+
+        if (chart.data.labels.length > 25) {
+            chart.data.labels.shift();
+            chart.data.datasets[0].data.shift();
+        }
+        chart.update('none'); // Update without animation lag for raw execution performance
+    });
+}
+
+function addAlarm(type, msg) {
+    const box = document.getElementById("alarm-box");
+    if (!box) return;
+    box.innerHTML = `
+        <div class="alarm ${type}">
+            <strong>[${type}]</strong> <small>${new Date().toLocaleTimeString()}</small>
+            <p>${msg}</p>
+        </div>
+    ` + box.innerHTML;
+}
+
+function addEvent(msg) {
+    const log = document.getElementById("event-log");
+    if (!log) return;
+    const item = document.createElement("div");
+    item.className = "event";
+    item.innerHTML = `<strong>${new Date().toLocaleTimeString()}</strong> - ${msg}`;
+    log.prepend(item);
+    while (log.children.length > 6) log.removeChild(log.lastChild);
+}
+
+function injectFault(type) {
+    // If we are in Module 4 (Live Testing) - strictly enforce sequential clicks
+    if (typeof currentStep !== 'undefined' && currentStep === 3) {
+        if (type === 'line' && interactiveStage === 0) {
+            faultActive = true;
+            addEvent(`Fault injected: ${type.toUpperCase()} failure mode.`);
+            Pe += 0.4;
+            document.getElementById("line-2-3").style.stroke = "var(--red)";
+            
+            if (typeof runInteractiveVoice === "function") runInteractiveVoice("lineFaultInjected");
+            interactiveStage = 1; // Unlock breaker
+        } 
+        else if (type === 'generator' && interactiveStage === 2) {
+            faultActive = true;
+            addEvent(`Fault injected: ${type.toUpperCase()} failure mode.`);
+            Pm -= 0.5;
+            document.getElementById("gen3").style.stroke = "var(--red)"; // Targets gen3 as per your script
+            
+            if (typeof runInteractiveVoice === "function") runInteractiveVoice("generatorTripped");
+            interactiveStage = 3; // Sequence completed
+        } 
+        else {
+            addEvent("SCADA Blocked: Follow the audio instructions sequence.");
+        }
+    } 
+    // If not in Module 4, allow standard unrestrained sandbox behaviors with auto-clearing
+    else {
+        faultActive = true;
+        addEvent(`Fault injected: ${type.toUpperCase()} failure mode.`);
+        
+        if (type === 'line') { Pe += 0.4; document.getElementById("line-2-3").style.stroke = "var(--red)"; }
+        if (type === 'generator') { Pm -= 0.5; document.getElementById("gen1").style.stroke = "var(--red)"; }
+
+        setTimeout(() => {
+            faultActive = false;
+            let pmSlider = document.getElementById("pmSlider");
+            let loadSlider = document.getElementById("loadSlider");
+            if (pmSlider) Pm = parseFloat(pmSlider.value);
+            if (loadSlider) Pe = parseFloat(loadSlider.value);
+            
+            addEvent("Fault isolated. Line protection cleared standard zones.");
+            if (typeof highlightSVGComponents === "function") {
+                highlightSVGComponents(steps[currentStep].highlights);
+            }
+        }, 4000);
+    }
+}
+
+function toggleBreaker() {
+    // Prevent random clicking during Module 4 if it isn't the breaker's turn
+    if (typeof currentStep !== 'undefined' && currentStep === 3 && interactiveStage !== 1) {
+        addEvent("SCADA Blocked: Breaker sequence lock active.");
+        return; 
+    }
+
+    breakerOpen = !breakerOpen;
+    addEvent(`Breaker tracking: Line 2-3 opened = ${breakerOpen}`);
+    document.getElementById("line-2-3").style.stroke = breakerOpen ? "#10243d" : "var(--red)";
+    Pe = breakerOpen ? Pe + 0.3 : Pe - 0.3;
+
+    // Trigger sequential progression if executed correctly in Module 4
+    if (typeof currentStep !== 'undefined' && currentStep === 3 && interactiveStage === 1 && breakerOpen) {
+        faultActive = false; // Manually clear the swing equation fault noise
+        if (typeof runInteractiveVoice === "function") runInteractiveVoice("lineFaultCleared");
+        interactiveStage = 2; // Unlock the Load Slider and Generator Trip action
+    }
+}
+
+function updateAnalysisContent(state) {
+    const analysisEl = document.getElementById("analysis-content");
+    if (!analysisEl) return;
+
+    if (state === "Stable") {
+        analysisEl.innerHTML = `
+            <h2>Steady-State Safe Conditions</h2>
+            <p>Active mechanical generation energy balances electrical loads plus distribution line losses perfectly.</p>
+            <div class="equation-box">P_m = P_e</div>
+        `;
+    } else if (state === "Warning") {
+        analysisEl.innerHTML = `
+            <h2>Transient Rotor Acceleration Warning</h2>
+            <p>Electrical line loading variations have broken generator balances, sparking transient phase drift angles.</p>
+            <div class="equation-box">M(d²δ/dt²) = P_m - P_e</div>
+        `;
+    } else {
+        analysisEl.innerHTML = `
+            <h2>Critical Voltage Grid Collapse Imminent</h2>
+            <p>System reactive loading profiles transcend current corridor transport boundaries, depressing tracking indicators.</p>
+            <div class="equation-box">Q_demand > Q_supply</div>
+        `;
+    }
+}
